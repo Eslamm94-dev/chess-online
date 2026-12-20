@@ -31,8 +31,8 @@
   .sq.last{box-shadow:inset 0 0 0 100px #f6e05a66}
   .sq.sel{box-shadow:inset 0 0 0 100px #5ec26a88}
   .sq.chk{box-shadow:inset 0 0 0 100px #e5484d99}
-  .sq.hint::after{content:"";width:28%;height:28%;border-radius:50%;background:#0003;position:absolute}
-  .sq.hint.cap::after{width:86%;height:86%;background:none;border:4px solid #0004}
+  .sq.hint::after{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:28%;height:28%;border-radius:50%;background:#0003;pointer-events:none}
+  .sq.hint.capt::after{width:88%;height:88%;background:none;border:4px solid #0004}
   .pimg{position:absolute;inset:3%;width:94%;height:94%;pointer-events:none;user-select:none;-webkit-user-drag:none}
   .p{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:min(9.2vw,48px);line-height:1;pointer-events:none}
   .p.sm{position:static;display:inline;font-size:20px;margin-right:-4px}
@@ -67,6 +67,13 @@
   <div class="card" id="resumebox" style="display:none">
     <div id="resumetxt"></div>
     <div class="row"><button id="resume">Resume game</button><button class="sec" id="discard">Discard</button></div>
+  </div>
+
+  <div class="card">
+    <label for="fname" style="margin-top:0">⭐ Friend room — no code needed</label>
+    <input id="fname" placeholder="a private room name, e.g. ahmed-and-me" maxlength="24" autocomplete="off" style="text-transform:none;letter-spacing:0">
+    <div class="row"><button id="friendgo">Play with my friend</button><button class="sec" id="friendshare">Share link</button></div>
+    <div class="small">You and your friend use the same room name (or the same link). Whoever arrives first waits, and the other joins automatically — every time.</div>
   </div>
 
   <div class="card">
@@ -128,10 +135,19 @@ const EMOJIS = '😀 😂 🤣 😊 😍 😎 🤔 😅 😭 😡 😱 🥳 👍
 let endPlayed = false;
 
 /* piece images (standard SVG set) with unicode fallback */
+function bishopSrc(c){
+  const w = c === 'w', fill = w ? '#ffffff' : '#2b2b2b', line = w ? '#1a1a1a' : '#000000', slit = w ? '#1a1a1a' : '#e8e8e8';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 45 45"><g fill="' + fill + '" stroke="' + line + '" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">'
+    + '<path d="M10 40c0-1.6 1.5-2.8 3.5-3h18c2 .2 3.5 1.4 3.5 3z"/>'
+    + '<path d="M13.5 37c1.8-3 3.2-5 3.8-8.2-3.5-2.2-5.6-5.2-5.6-9.3 0-5.8 4.5-10.500 10.800-10.500S33.300 13.700 33.300 19.500c0 4.100-2.100 7.100-5.600 9.300.6 3.200 2 5.200 3.800 8.200z"/>'
+    + '<circle cx="22.5" cy="7.8" r="2.8"/><path d="M17.3 28.8h10.4" fill="none"/>'
+    + '<path d="M26.8 12.2l-7.6 8.8" fill="none" stroke="' + slit + '" stroke-width="2.4"/></g></svg>';
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
 function pieceEl(c, t, small){
   const img = document.createElement('img');
   img.className = small ? 'cp' : 'pimg'; img.draggable = false; img.alt = '';
-  img.src = PIECE_URL + c + t.toUpperCase() + '.svg';
+  img.src = t === 'b' ? bishopSrc(c) : PIECE_URL + c + t.toUpperCase() + '.svg';
   img.onerror = () => { const s = document.createElement('span'); s.className = 'p ' + c + (small ? ' sm' : ''); s.textContent = GLYPH[t] + '\uFE0E'; img.replaceWith(s); };
   return img;
 }
@@ -229,7 +245,7 @@ function createGame(resume){
       $('share').onclick = () => shareLink(code);
       history.replaceState(null,'','#'+code);
     }
-    lobbyMsg('');
+    lobbyMsg(isFriend() && !inGame ? 'Waiting for your friend to open the same link or room name…' : '');
   });
   peer.on('connection', c => {
     if (conn && conn.open) { c.close(); return; }
@@ -238,15 +254,19 @@ function createGame(resume){
   });
   peer.on('disconnected', () => { try { peer.reconnect(); } catch(e){} });
   peer.on('error', e => {
-    if (e.type === 'unavailable-id') {           // id still held by the broker (stale) — retry
+    if (e.type === 'unavailable-id' && isFriend()) {   // friend room already open on the other device: join it
+      try { peer.destroy(); } catch(_){}
+      conn = null; joinGame(code);
+    } else if (e.type === 'unavailable-id') {           // id still held by the broker (stale) — retry
       try { peer.destroy(); } catch(_){}
       setTimeout(() => createGame(resume), resume ? 2000 : 0);
     } else if (e.type !== 'peer-unavailable') lobbyMsg('Network error: ' + e.type);
   });
 }
 function joinGame(c){
-  c = (c||'').trim().toUpperCase();
-  if (c.length !== 5) return lobbyMsg('Enter the 5-letter code.');
+  c = (c||'').trim();
+  if (c.toLowerCase().startsWith('f-')) c = c.toLowerCase();
+  else { c = c.toUpperCase(); if (c.length !== 5) return lobbyMsg('Enter the 5-letter code.'); }
   role = 'join'; code = c;
   lobbyMsg('Connecting…');
   peer = new Peer();
@@ -254,6 +274,7 @@ function joinGame(c){
   peer.on('disconnected', () => { try { peer.reconnect(); } catch(e){} });
   peer.on('error', e => {
     if (e.type === 'peer-unavailable') {
+      if (isFriend()) return friendRetry();
       if (inGame) setTimeout(connectTo, 3000); else lobbyMsg('No game with that code.');
     } else if (!inGame) lobbyMsg('Network error: ' + e.type);
   });
@@ -264,7 +285,7 @@ function connectTo(){
   wire(conn);
   conn.on('open', onOpen);
   const mine = conn;
-  setTimeout(() => { if (conn === mine && !mine.open) { if (inGame) connectTo(); else lobbyMsg("Couldn't reach that game. Check the code."); } }, 10000);
+  setTimeout(() => { if (conn === mine && !mine.open) { if (isFriend()) return friendRetry(); if (inGame) connectTo(); else lobbyMsg("Couldn't reach that game. Check the code."); } }, 10000);
 }
 function wire(c){
   c.on('data', onData);
@@ -282,6 +303,29 @@ function shareLink(c){
   const text = 'Play chess with me! Code: ' + c;
   if (navigator.share) navigator.share({title:'Chess',text,url}).catch(()=>{});
   else navigator.clipboard.writeText(url).then(()=>toast('Link copied'));
+}
+/* ---------- friend room: same name/link on both devices, no code ---------- */
+function isFriend(){ return typeof code === 'string' && code.startsWith('f-'); }
+function cleanWord(w){ return (w||'').toLowerCase().replace(/[^a-z0-9_-]/g,'').slice(0,24); }
+function friendRetry(){                      // the other side wasn't really there: try to become the host instead
+  try { peer.destroy(); } catch(_){}
+  conn = null;
+  setTimeout(() => { if (!(conn && conn.open)) createGame({code}); }, 2500);
+}
+function friendStart(word){
+  word = cleanWord(word);
+  if (word.length < 3) return lobbyMsg('Pick a room name with at least 3 letters or numbers.');
+  try { localStorage.setItem('chessFriend', word); } catch(e){}
+  $('fname').value = word;
+  code = 'f-' + word; tc = parseTC($('tc').value);
+  history.replaceState(null,'','#f-' + word);
+  lobbyMsg('Looking for your friend…');
+  createGame({code});
+}
+function friendLink(){
+  const w = cleanWord($('fname').value);
+  if (w.length < 3) { lobbyMsg('Type a room name first (3+ letters or numbers).'); return null; }
+  return location.href.split('#')[0] + '#f-' + w;
 }
 function onOpen(){
   if (inGame) { sendSync(); updateStatus(); }
@@ -356,7 +400,7 @@ function render(){
     if (selected===sq) d.classList.add('sel');
     if (kingInCheck===sq) d.classList.add('chk');
     const h = hints.find(x=>x.to===sq);
-    if (h) { d.classList.add('hint'); if (piece || h.flags.includes('e')) d.classList.add('cap'); }
+    if (h) { d.classList.add('hint'); if (piece || h.flags.includes('e')) d.classList.add('capt'); }
     if (piece) d.appendChild(pieceEl(piece.color, piece.type));
     if (j===0){const c=document.createElement('span');c.className='coord r';c.textContent=8-r;d.appendChild(c)}
     if (i===7){const c=document.createElement('span');c.className='coord f';c.textContent='abcdefgh'[f];d.appendChild(c)}
@@ -490,6 +534,13 @@ $('chatin').addEventListener('keydown', e => { if (e.key === 'Enter') sendChat()
 
 /* ---------- buttons & startup ---------- */
 $('create').onclick = () => createGame();
+$('friendgo').onclick = () => friendStart($('fname').value);
+$('friendshare').onclick = () => {
+  const u = friendLink(); if (!u) return;
+  if (navigator.share) navigator.share({title:'Chess', text:'Join me for chess — just tap the link!', url:u}).catch(()=>{});
+  else navigator.clipboard.writeText(u).then(() => toast('Link copied'));
+};
+try { $('fname').value = localStorage.getItem('chessFriend') || ''; } catch(e){}
 $('join').onclick = () => joinGame($('code').value);
 $('resign').onclick = () => { if(over) return; if(confirm('Resign this game?')){ over=true; send({t:'resign'}); setStatus('You resigned'); save(); } };
 $('rematch').onclick = () => { send({t:'rematch'}); toast('Asked your friend…'); };
@@ -501,7 +552,11 @@ if (saved) {
   $('resume').onclick = () => resumeGame(saved);
   $('discard').onclick = () => { clearSave(); $('resumebox').style.display = 'none'; };
 }
-if (location.hash.length === 6) {
+const hl = location.hash.toLowerCase();
+if (hl.startsWith('#f-')) {
+  const w = cleanWord(hl.slice(3));
+  if (saved && saved.code === 'f-' + w) resumeGame(saved); else setTimeout(() => friendStart(w), 200);
+} else if (location.hash.length === 6) {
   const h = location.hash.slice(1).toUpperCase();
   if (saved && saved.code === h) resumeGame(saved);
   else { $('code').value = h; setTimeout(() => joinGame(h), 200); }

@@ -25,15 +25,20 @@
   .clk b{font-size:22px;font-variant-numeric:tabular-nums;color:var(--fg)}
   .clk.on{background:#3b3a2a;outline:2px solid var(--accent)}
   .clk.low b{color:#ff6b6b}
-  #board{width:100%;aspect-ratio:1;display:grid;grid-template-columns:repeat(8,1fr);border-radius:6px;overflow:hidden;box-shadow:0 6px 24px #0008;user-select:none}
-  .sq{position:relative;display:flex;align-items:center;justify-content:center;font-size:min(9.2vw,48px);line-height:1;cursor:pointer}
+  #board{width:100%;aspect-ratio:1;display:grid;grid-template-columns:repeat(8,minmax(0,1fr));grid-template-rows:repeat(8,minmax(0,1fr));border-radius:6px;overflow:hidden;box-shadow:0 6px 24px #0008;user-select:none}
+  .sq{position:relative;min-width:0;min-height:0;overflow:hidden;cursor:pointer}
   .sq.l{background:var(--light)}.sq.d{background:var(--dark)}
   .sq.last{box-shadow:inset 0 0 0 100px #f6e05a66}
   .sq.sel{box-shadow:inset 0 0 0 100px #5ec26a88}
   .sq.chk{box-shadow:inset 0 0 0 100px #e5484d99}
   .sq.hint::after{content:"";width:28%;height:28%;border-radius:50%;background:#0003;position:absolute}
   .sq.hint.cap::after{width:86%;height:86%;background:none;border:4px solid #0004}
-  .p{pointer-events:none}
+  .pimg{position:absolute;inset:3%;width:94%;height:94%;pointer-events:none;user-select:none;-webkit-user-drag:none}
+  .p{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:min(9.2vw,48px);line-height:1;pointer-events:none}
+  .p.sm{position:static;display:inline;font-size:20px;margin-right:-4px}
+  .cp{width:22px;height:22px;margin-right:-7px;user-select:none;-webkit-user-drag:none}
+  .cap{width:100%;display:flex;align-items:center;min-height:28px;padding:0 8px;margin:2px 0;flex-wrap:wrap}
+  .cap .adv{margin-left:14px;font-size:13px;color:#b8afa4}
   .p.w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000,0 1px 3px #000}
   .p.b{color:#151210;text-shadow:0 0 1px #fff8}
   .coord{position:absolute;font-size:10px;opacity:.6;pointer-events:none;color:#000}
@@ -50,6 +55,9 @@
   #modal .pc{font-size:44px;background:#3d3a36;color:#fff;padding:6px 12px;margin:4px}
   #toast{position:fixed;bottom:18px;background:#000c;padding:10px 16px;border-radius:20px;display:none;font-size:14px;z-index:10}
   .small{font-size:13px;color:#9a9188;margin-top:10px}
+  #emojis{display:none;flex-wrap:wrap;gap:2px;margin-top:8px;max-height:112px;overflow:auto;background:#1a1816;border-radius:10px;padding:6px}
+  #emojis span{font-size:24px;padding:3px 4px;cursor:pointer}
+  #emojibtn{padding:10px 12px;font-size:18px}
 </style>
 </head>
 <body>
@@ -87,18 +95,22 @@
 
 <div id="game">
   <div class="clk" id="oppclk"><span>Friend</span><b>--:--</b></div>
+  <div class="cap" id="oppcap"></div>
   <div id="status"></div>
   <div id="board"></div>
+  <div class="cap" id="mycap"></div>
   <div class="clk" id="myclk"><span>You</span><b>--:--</b></div>
   <div id="moves"></div>
   <div class="row">
     <button class="sec" id="chatbtn">💬 Chat<span id="badge"></span></button>
     <button class="sec" id="resign">Resign</button>
     <button class="sec" id="rematch">New game</button>
+    <button class="sec" id="soundbtn">🔊</button>
   </div>
   <div id="chat">
     <div id="msgs"></div>
-    <div class="row" style="flex-wrap:nowrap"><input id="chatin" placeholder="Message…" maxlength="300" autocomplete="off"><button id="chatsend">Send</button></div>
+    <div id="emojis"></div>
+    <div class="row" style="flex-wrap:nowrap"><button class="sec" id="emojibtn">😊</button><input id="chatin" placeholder="Message…" maxlength="300" autocomplete="off"><button id="chatsend">Send</button></div>
   </div>
 </div>
 
@@ -110,6 +122,63 @@
 <script>
 const $ = id => document.getElementById(id);
 const GLYPH = {k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟'};
+const PIECE_URL = 'https://cdn.jsdelivr.net/gh/lichess-org/lila@master/public/piece/cburnett/';
+const VAL = {p:1,n:3,b:3,r:5,q:9};
+const EMOJIS = '😀 😂 🤣 😊 😍 😎 🤔 😅 😭 😡 😱 🥳 👍 👎 👏 🙏 💪 🔥 🎉 ❤️ 💔 🤝 👀 😈 🤯 😴 🙈 ♟️ 👑 🏆 ⏱️ 😬 🫡 🤦 😏 🥲 😤 🤞 😜 🥶'.split(' ');
+let endPlayed = false;
+
+/* piece images (standard SVG set) with unicode fallback */
+function pieceEl(c, t, small){
+  const img = document.createElement('img');
+  img.className = small ? 'cp' : 'pimg'; img.draggable = false; img.alt = '';
+  img.src = PIECE_URL + c + t.toUpperCase() + '.svg';
+  img.onerror = () => { const s = document.createElement('span'); s.className = 'p ' + c + (small ? ' sm' : ''); s.textContent = GLYPH[t] + '\uFE0E'; img.replaceWith(s); };
+  return img;
+}
+
+/* sounds (synthesized, no files) */
+let AC = null, muted = false;
+try { muted = localStorage.getItem('chessMuted') === '1'; } catch(e){}
+function ac(){
+  if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch(e){} }
+  if (AC && AC.state === 'suspended') AC.resume();
+  return AC;
+}
+function tone(f, d, type, v, t0, f2){
+  const a = ac(); if (!a || muted) return;
+  const o = a.createOscillator(), g = a.createGain(), t = a.currentTime + (t0||0);
+  o.type = type || 'sine'; o.frequency.setValueAtTime(f, t);
+  if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + d);
+  g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.001, t + d);
+  o.connect(g); g.connect(a.destination); o.start(t); o.stop(t + d + 0.02);
+}
+function noise(d, v, t0, fr){
+  const a = ac(); if (!a || muted) return;
+  const n = Math.floor(a.sampleRate * d), buf = a.createBuffer(1, n, a.sampleRate), dat = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) dat[i] = (Math.random()*2 - 1) * (1 - i/n);
+  const s = a.createBufferSource(); s.buffer = buf;
+  const f = a.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = fr || 1500;
+  const g = a.createGain(); g.gain.value = v;
+  s.connect(f); f.connect(g); g.connect(a.destination); s.start(a.currentTime + (t0||0));
+}
+function sound(name){
+  switch (name) {
+    case 'move':    tone(190, .09, 'triangle', .5, 0, 90); noise(.04, .35, 0, 1800); break;
+    case 'capture': tone(150, .14, 'triangle', .7, 0, 60); noise(.09, .6, 0, 1200); tone(320, .06, 'square', .08, 0); break;
+    case 'check':   tone(880, .12, 'square', .12, 0); tone(1175, .16, 'square', .12, .11); break;
+    case 'win':     [523,659,784,1047].forEach((f,i) => tone(f, .22, 'sine', .22, i*.12)); break;
+    case 'lose':    [392,330,262].forEach((f,i) => tone(f, .28, 'sine', .22, i*.16)); break;
+    case 'draw':    tone(440, .25, 'sine', .2, 0); tone(440, .25, 'sine', .2, .22); break;
+    case 'msg':     tone(1000, .08, 'sine', .15, 0); tone(1400, .1, 'sine', .12, .07); break;
+  }
+}
+function playMoveSound(mv){
+  if (game.in_checkmate()) return sound('capture');
+  if (game.in_check()) { sound(mv.captured ? 'capture' : 'move'); setTimeout(() => sound('check'), 110); }
+  else if (mv.flags.includes('k') || mv.flags.includes('q')) { sound('move'); setTimeout(() => sound('move'), 130); }
+  else sound(mv.captured ? 'capture' : 'move');
+}
+document.addEventListener('pointerdown', () => ac(), {once:true});
 const PREFIX = 'chessfriend-';
 const SAVE_KEY = 'chessSave';
 let game = new Chess(), peer, conn, role, code, myColor = 'w';
@@ -235,6 +304,7 @@ function onData(m){
     if (mv) {
       lastMove = mv; selected = null; hints = [];
       if (tc && typeof m.tm === 'number') times[myColor === 'w' ? 'b' : 'w'] = m.tm;
+      playMoveSound(mv);
       render();
     }
   } else if (m.t === 'resign') {
@@ -258,12 +328,18 @@ function startGame(){
   newGame(false);
 }
 function newGame(swap){
-  game = new Chess(); selected = null; hints = []; lastMove = null; over = false;
+  game = new Chess(); selected = null; hints = []; lastMove = null; over = false; endPlayed = false;
   if (swap) myColor = myColor === 'w' ? 'b' : 'w';
   times = tc ? {w:tc.min*60000, b:tc.min*60000} : {w:0, b:0};
   render();
 }
-function setStatus(t){ $('status').textContent = t }
+function setStatus(t){
+  $('status').textContent = t;
+  if (over && !endPlayed) {
+    endPlayed = true;
+    setTimeout(() => sound(/win|🎉/.test(t) ? 'win' : /lose|resigned/.test(t) ? 'lose' : 'draw'), 250);
+  }
+}
 
 function render(){
   const b = $('board'); b.innerHTML = '';
@@ -281,7 +357,7 @@ function render(){
     if (kingInCheck===sq) d.classList.add('chk');
     const h = hints.find(x=>x.to===sq);
     if (h) { d.classList.add('hint'); if (piece || h.flags.includes('e')) d.classList.add('cap'); }
-    if (piece){ const p=document.createElement('span'); p.className='p '+piece.color; p.textContent=GLYPH[piece.type]+'\uFE0E'; d.appendChild(p); }
+    if (piece) d.appendChild(pieceEl(piece.color, piece.type));
     if (j===0){const c=document.createElement('span');c.className='coord r';c.textContent=8-r;d.appendChild(c)}
     if (i===7){const c=document.createElement('span');c.className='coord f';c.textContent='abcdefgh'[f];d.appendChild(c)}
     d.onclick = () => clickSq(sq);
@@ -290,7 +366,20 @@ function render(){
   const hist = game.history();
   let s=''; for(let k=0;k<hist.length;k+=2) s += (k/2+1)+'. '+hist[k]+' '+(hist[k+1]||'')+'  ';
   $('moves').textContent = s; $('moves').scrollTop = 1e6;
-  updateStatus(); renderClocks(); save();
+  updateStatus(); renderClocks(); renderCaptured(); save();
+}
+function renderCaptured(){
+  const caps = {w:[], b:[]};                       // pieces captured BY each colour
+  game.history({verbose:true}).forEach(m => { if (m.captured) caps[m.color].push(m.captured); });
+  const score = c => caps[c].reduce((s,t) => s + VAL[t], 0);
+  const diff = score('w') - score('b');
+  for (const [el, c] of [[$('mycap'), myColor], [$('oppcap'), myColor==='w'?'b':'w']]) {
+    el.innerHTML = '';
+    const victim = c === 'w' ? 'b' : 'w';
+    caps[c].sort((x,y) => VAL[x] - VAL[y]).forEach(t => el.appendChild(pieceEl(victim, t, true)));
+    const adv = c === 'w' ? diff : -diff;
+    if (adv > 0) { const s = document.createElement('span'); s.className = 'adv'; s.textContent = '+' + adv; el.appendChild(s); }
+  }
 }
 function findKing(color){
   const bd = game.board();
@@ -355,6 +444,7 @@ function doMove(from,to,promo){
   lastMove = mv; selected=null; hints=[];
   if (tc && game.history().length > 1) times[myColor] += tc.inc * 1000;
   send({t:'move', from, to, promo:promo||'q', tm: times[myColor]});
+  playMoveSound(mv);
   render();
 }
 function askPromo(cb){
@@ -370,6 +460,7 @@ function askPromo(cb){
 function addMsg(text, mine){
   const d = document.createElement('div'); d.className = mine ? 'me' : 'fr'; d.textContent = text;
   $('msgs').appendChild(d); $('msgs').scrollTop = 1e6;
+  if (!mine) sound('msg');
   if (!mine && $('chat').style.display !== 'block') { unread++; $('badge').textContent = unread; $('badge').style.display = 'inline'; }
 }
 function sendChat(){
@@ -383,6 +474,18 @@ $('chatbtn').onclick = () => {
   if (open) { unread = 0; $('badge').style.display = 'none'; $('msgs').scrollTop = 1e6; $('chatin').focus(); }
 };
 $('chatsend').onclick = sendChat;
+EMOJIS.forEach(e => {
+  const s = document.createElement('span'); s.textContent = e;
+  s.onclick = () => { $('chatin').value += e; $('chatin').focus(); };
+  $('emojis').appendChild(s);
+});
+$('emojibtn').onclick = () => { const p = $('emojis'); p.style.display = p.style.display === 'flex' ? 'none' : 'flex'; };
+$('soundbtn').textContent = muted ? '🔇' : '🔊';
+$('soundbtn').onclick = () => {
+  muted = !muted; $('soundbtn').textContent = muted ? '🔇' : '🔊';
+  try { localStorage.setItem('chessMuted', muted ? '1' : '0'); } catch(e){}
+  if (!muted) sound('move');
+};
 $('chatin').addEventListener('keydown', e => { if (e.key === 'Enter') sendChat(); });
 
 /* ---------- buttons & startup ---------- */

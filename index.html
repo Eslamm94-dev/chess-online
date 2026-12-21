@@ -14,7 +14,7 @@
   button{background:var(--accent);color:#1a1612;border:0;border-radius:10px;padding:12px 18px;font-size:16px;font-weight:600;cursor:pointer}
   button.sec{background:#3d3a36;color:var(--fg)}
   button:active{transform:scale(.97)}
-  input,select{width:100%;padding:12px;border-radius:10px;border:1px solid #555;background:#1a1816;color:var(--fg);font-size:16px}
+  input,select,textarea{width:100%;padding:12px;border-radius:10px;border:1px solid #555;background:#1a1816;color:var(--fg);font-size:16px}
   #code{text-align:center;text-transform:uppercase;letter-spacing:3px}
   label{display:block;font-size:13px;color:#9a9188;margin:14px 0 6px;text-align:left}
   .row{display:flex;gap:10px;margin-top:12px;justify-content:center;flex-wrap:wrap}
@@ -58,7 +58,8 @@
   #emojis{display:none;flex-wrap:wrap;gap:2px;margin-top:8px;max-height:112px;overflow:auto;background:#1a1816;border-radius:10px;padding:6px}
   #emojis span{font-size:24px;padding:3px 4px;cursor:pointer}
   #emojibtn,#micbtn,#miccancel{padding:10px 12px;font-size:18px;white-space:nowrap}
-  #chatin{min-width:0;flex:1}
+  #chatin{min-width:0;flex:1;width:auto;resize:none;overflow-y:auto;max-height:120px;min-height:44px;line-height:1.35;font-family:inherit;text-transform:none;letter-spacing:0;text-align:start;unicode-bidi:plaintext}
+  #msgs .me,#msgs .fr{white-space:pre-wrap;unicode-bidi:plaintext;text-align:start}
   #micbtn.rec{background:#e5484d;color:#fff;animation:recpulse 1s infinite}
   #miccancel{display:none}
   #typing{height:18px;margin-top:4px;font-size:12px;color:#b8afa4;text-align:left;visibility:hidden}
@@ -152,7 +153,7 @@
     <div id="msgs"></div>
     <div id="typing">Friend is typing<span class="dots"><i>.</i><i>.</i><i>.</i></span></div>
     <div id="emojis"></div>
-    <div class="row" style="flex-wrap:nowrap"><button class="sec" id="emojibtn">😊</button><input id="chatin" placeholder="Message…" maxlength="300" autocomplete="off"><button class="sec" id="miccancel" aria-label="Cancel recording">✖</button><button class="sec" id="micbtn" aria-label="Voice note">🎤</button><button id="chatsend">Send</button></div>
+    <div class="row" style="flex-wrap:nowrap;align-items:flex-end"><button class="sec" id="emojibtn">😊</button><textarea id="chatin" rows="1" dir="auto" placeholder="Message…" maxlength="300" autocomplete="off"></textarea><button class="sec" id="miccancel" aria-label="Cancel recording">✖</button><button class="sec" id="micbtn" aria-label="Voice note">🎤</button><button id="chatsend">Send</button></div>
   </div>
 </div>
 
@@ -584,7 +585,7 @@ function askPromo(cb){
 
 /* ---------- chat ---------- */
 function addMsg(text, mine){
-  const d = document.createElement('div'); d.className = mine ? 'me' : 'fr'; d.textContent = text;
+  const d = document.createElement('div'); d.className = mine ? 'me' : 'fr'; d.textContent = text; d.dir = 'auto';
   $('msgs').appendChild(d); $('msgs').scrollTop = 1e6;
   if (!mine) { sound('msg'); showTyping(false); }
   if (!mine && $('chat').style.display !== 'block') { unread++; $('badge').textContent = unread; $('badge').style.display = 'inline'; }
@@ -592,7 +593,7 @@ function addMsg(text, mine){
 function sendChat(){
   const v = $('chatin').value.trim(); if (!v) return;
   if (!conn || !conn.open) return toast('Not connected');
-  send({t:'chat', text:v}); addMsg(v, true); $('chatin').value = ''; typingSentAt = 0;
+  send({t:'chat', text:v}); addMsg(v, true); $('chatin').value = ''; typingSentAt = 0; growChat();
 }
 $('chatbtn').onclick = () => {
   const c = $('chat'); const open = c.style.display !== 'block';
@@ -602,7 +603,13 @@ $('chatbtn').onclick = () => {
 $('chatsend').onclick = sendChat;
 EMOJIS.forEach(e => {
   const s = document.createElement('span'); s.textContent = e;
-  s.onclick = () => { $('chatin').value += e; $('chatin').focus(); };
+  s.onclick = () => {                       // insert at the cursor (end of the text by default)
+    const t = $('chatin'), a = t.selectionStart ?? t.value.length, b = t.selectionEnd ?? a;
+    if (t.value.length + e.length > 300) return;
+    t.value = t.value.slice(0, a) + e + t.value.slice(b);
+    t.focus(); t.selectionStart = t.selectionEnd = a + e.length;
+    t.dispatchEvent(new Event('input'));
+  };
   $('emojis').appendChild(s);
 });
 $('emojibtn').onclick = () => { const p = $('emojis'); p.style.display = p.style.display === 'flex' ? 'none' : 'flex'; };
@@ -612,7 +619,13 @@ $('soundbtn').onclick = () => {
   try { localStorage.setItem('chessMuted', muted ? '1' : '0'); } catch(e){}
   if (!muted) sound('move');
 };
-$('chatin').addEventListener('keydown', e => { if (e.key === 'Enter') sendChat(); });
+const touchDevice = window.matchMedia && matchMedia('(pointer:coarse)').matches;
+$('chatin').addEventListener('keydown', e => {
+  // computer: Enter sends, Shift+Enter = new line. Phone: Enter = new line, use the Send button.
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touchDevice) { e.preventDefault(); sendChat(); }
+});
+function growChat(){ const t = $('chatin'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight + 2, 120) + 'px'; }
+$('chatin').addEventListener('input', growChat);
 
 /* ---------- "typing…" indicator ---------- */
 let typingSentAt = 0, typingHide = null;

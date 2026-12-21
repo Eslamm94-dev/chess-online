@@ -641,50 +641,98 @@ $('chatin').addEventListener('input', () => {
 });
 
 /* ---------- voice notes (sent peer-to-peer, not stored anywhere) ---------- */
-const MAX_VOICE = 45;                              // seconds
+/* Formats: MP4/AAC when the browser can record it (iPhone, new Chrome), otherwise WAV.
+   Both play on iPhone, Android and computers (WebM does NOT play on iPhone, so it is never used). */
+const MAX_VOICE = 30;                              // seconds
+const WAV_RATE = 16000;
 let rec = null, recChunks = [], recStart = 0, recTimer = null, recCancel = false, recStream = null;
+let wav = null;                                    // {ctx, src, proc, chunks, rate} while recording in WAV mode
 function pickMime(){
-  if (!window.MediaRecorder) return null;
-  for (const m of ['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus'])
+  if (!window.MediaRecorder) return '';
+  for (const m of ['audio/mp4;codecs=mp4a.40.2','audio/mp4'])
     if (MediaRecorder.isTypeSupported(m)) return m;
   return '';
 }
 function fmtSec(s){ return Math.floor(s/60) + ':' + String(s%60).padStart(2,'0'); }
-function resetMic(){ const b = $('micbtn'); b.classList.remove('rec'); b.textContent = '🎤'; $('miccancel').style.display = 'none'; rec = null; }
+function resetMic(){ const b = $('micbtn'); b.classList.remove('rec'); b.textContent = '🎤'; $('miccancel').style.display = 'none'; rec = null; wav = null; }
+
+function encodeWav(chunks, inRate){
+  let len = 0; chunks.forEach(c => len += c.length);
+  const all = new Float32Array(len); let o = 0; chunks.forEach(c => { all.set(c, o); o += c.length; });
+  const ratio = inRate / WAV_RATE, n = Math.floor(len / ratio), pcm = new Int16Array(n);
+  for (let i = 0; i < n; i++) {                    // average samples when downsampling
+    const from = Math.floor(i * ratio), to = Math.max(from + 1, Math.min(len, Math.floor((i + 1) * ratio)));
+    let sum = 0; for (let k = from; k < to; k++) sum += all[k];
+    const v = Math.max(-1, Math.min(1, sum / (to - from)));
+    pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  const buf = new ArrayBuffer(44 + n * 2), dv = new DataView(buf);
+  const w = (off, str) => { for (let i = 0; i < str.length; i++) dv.setUint8(off + i, str.charCodeAt(i)); };
+  w(0,'RIFF'); dv.setUint32(4, 36 + n*2, true); w(8,'WAVE'); w(12,'fmt '); dv.setUint32(16,16,true);
+  dv.setUint16(20,1,true); dv.setUint16(22,1,true); dv.setUint32(24,WAV_RATE,true); dv.setUint32(28,WAV_RATE*2,true);
+  dv.setUint16(32,2,true); dv.setUint16(34,16,true); w(36,'data'); dv.setUint32(40, n*2, true);
+  new Int16Array(buf, 44).set(pcm);
+  return new Blob([buf], {type:'audio/wav'});
+}
+
+async function deliverVoice(blob){
+  const dur = Math.round((Date.now() - recStart) / 1000);
+  if (dur < 1 || blob.size < 500) return toast('Too short');
+  if (blob.size > 1300000) return toast('Voice note too big');
+  if (!conn || !conn.open) return toast('Not connected');
+  send({t:'voice', data: await blob.arrayBuffer(), mime: blob.type, dur});
+  addVoice(blob, true, dur);
+}
+
 async function startRec(){
   if (!conn || !conn.open) return toast('Not connected');
-  if (!navigator.mediaDevices || !window.MediaRecorder) return toast('Voice notes are not supported in this browser');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return toast('Voice notes are not supported in this browser');
   try { recStream = await navigator.mediaDevices.getUserMedia({audio:true}); }
   catch(e){ return toast('Allow the microphone to send voice notes'); }
   const mime = pickMime();
-  try { rec = new MediaRecorder(recStream, mime ? {mimeType:mime} : undefined); }
-  catch(e){ recStream.getTracks().forEach(t => t.stop()); return toast('Could not start recording'); }
-  recChunks = []; recCancel = false;
-  rec.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
-  rec.onstop = async () => {
-    clearInterval(recTimer);
-    recStream.getTracks().forEach(t => t.stop());
-    const type = (rec && rec.mimeType) || mime || 'audio/webm';
-    const dur = Math.round((Date.now() - recStart) / 1000);
-    resetMic();
-    if (recCancel) return;
-    const blob = new Blob(recChunks, {type});
-    if (dur < 1 || blob.size < 500) return toast('Too short');
-    if (blob.size > 1200000) return toast('Voice note too big');
-    if (!conn || !conn.open) return toast('Not connected');
-    send({t:'voice', data: await blob.arrayBuffer(), mime:type, dur});
-    addVoice(blob, true, dur);
-  };
-  rec.start(); recStart = Date.now();
+  recCancel = false; recStart = Date.now();
+  if (mime) {
+    try { rec = new MediaRecorder(recStream, {mimeType:mime}); }
+    catch(e){ recStream.getTracks().forEach(t => t.stop()); return toast('Could not start recording'); }
+    recChunks = [];
+    rec.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+    rec.onstop = async () => {
+      clearInterval(recTimer); recStream.getTracks().forEach(t => t.stop());
+      const type = (rec && rec.mimeType) || mime; const cancelled = recCancel; resetMic();
+      if (!cancelled) deliverVoice(new Blob(recChunks, {type}));
+    };
+    rec.start();
+  } else {                                          // WAV fallback (Firefox / older browsers)
+    const AC2 = window.AudioContext || window.webkitAudioContext;
+    if (!AC2) { recStream.getTracks().forEach(t => t.stop()); return toast('Voice notes are not supported in this browser'); }
+    const ctx = new AC2(); if (ctx.state === 'suspended') ctx.resume();
+    const src = ctx.createMediaStreamSource(recStream), proc = ctx.createScriptProcessor(4096, 1, 1);
+    wav = {ctx, src, proc, chunks:[], rate:ctx.sampleRate};
+    proc.onaudioprocess = e => { if (wav) wav.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+    src.connect(proc); proc.connect(ctx.destination);
+    rec = {state:'recording'};
+  }
   $('micbtn').classList.add('rec'); $('miccancel').style.display = 'inline-block';
   const tick = () => { const s = Math.floor((Date.now() - recStart) / 1000); $('micbtn').textContent = '⏹ ' + fmtSec(s); if (s >= MAX_VOICE) stopRec(false); };
   tick(); recTimer = setInterval(tick, 250);
 }
-function stopRec(cancel){ if (rec && rec.state !== 'inactive') { recCancel = !!cancel; rec.stop(); } }
+function stopRec(cancel){
+  if (!rec || rec.state === 'inactive') return;
+  recCancel = !!cancel;
+  if (wav) {                                        // finish WAV mode
+    clearInterval(recTimer);
+    const w = wav; try { w.proc.disconnect(); w.src.disconnect(); } catch(e){}
+    recStream.getTracks().forEach(t => t.stop()); try { w.ctx.close(); } catch(e){}
+    resetMic();
+    if (!cancel) deliverVoice(encodeWav(w.chunks, w.rate));
+  } else rec.stop();
+}
 function addVoice(blob, mine, dur){
   const d = document.createElement('div'); d.className = (mine ? 'me' : 'fr') + ' voice';
-  const a = document.createElement('audio'); a.controls = true; a.preload = 'metadata'; a.src = URL.createObjectURL(blob);
+  const a = document.createElement('audio'); a.controls = true; a.preload = 'auto'; a.setAttribute('playsinline', '');
+  a.src = URL.createObjectURL(blob);
   const s = document.createElement('small'); s.textContent = '🎤 ' + fmtSec(dur || 0);
+  a.onerror = () => { s.textContent = "⚠️ This voice note can't play on your device"; };
   d.appendChild(a); d.appendChild(s); $('msgs').appendChild(d); $('msgs').scrollTop = 1e6;
   if (!mine) sound('msg');
   if (!mine && $('chat').style.display !== 'block') { unread++; $('badge').textContent = unread; $('badge').style.display = 'inline'; }

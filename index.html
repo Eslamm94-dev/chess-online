@@ -58,8 +58,8 @@
   #emojis{display:none;flex-wrap:wrap;gap:2px;margin-top:8px;max-height:112px;overflow:auto;background:#1a1816;border-radius:10px;padding:6px}
   #emojis span{font-size:24px;padding:3px 4px;cursor:pointer}
   #emojibtn{padding:10px 12px;font-size:18px}
-  .react{display:flex;gap:10px;justify-content:center;margin-top:10px}
-  .react button{font-size:30px;line-height:1;padding:8px 16px;border-radius:14px}
+  .react{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px;width:100%;max-width:340px}
+  .react button{font-size:28px;line-height:1;padding:8px 0;border-radius:14px}
   #bigreact{position:fixed;left:50%;top:40%;transform:translate(-50%,-50%) scale(0);font-size:min(34vw,150px);line-height:1;pointer-events:none;z-index:20;opacity:0;filter:drop-shadow(0 6px 16px #0008)}
   #bigreact.show{animation:rpop 1.9s ease-out forwards}
   #bigreact.show.k-angry{animation-name:rshake}
@@ -124,6 +124,10 @@
     <button class="sec" data-k="angry" aria-label="Angry">😡</button>
     <button class="sec" data-k="cry" aria-label="Crying">😭</button>
     <button class="sec" data-k="love" aria-label="In love">😍</button>
+    <button class="sec" data-k="facepalm" aria-label="Facepalm">🤦🏻‍♀️</button>
+    <button class="sec" data-k="heart" aria-label="Heart">❤️</button>
+    <button class="sec" data-k="kiss" aria-label="Kiss">😘</button>
+    <button class="sec" data-k="dance" aria-label="Dance">💃🏻</button>
   </div>
   <div class="row">
     <button class="sec" id="chatbtn">💬 Chat<span id="badge"></span></button>
@@ -151,7 +155,7 @@ const PIECE_URL = 'https://cdn.jsdelivr.net/gh/lichess-org/lila@master/public/pi
 const VAL = {p:1,n:3,b:3,r:5,q:9};
 const EMOJIS = '😀 😂 🤣 😊 😍 😎 🤔 😅 😭 😡 😱 🥳 👍 👎 👏 🙏 💪 🔥 🎉 ❤️ 💔 🤝 👀 😈 🤯 😴 🙈 ♟️ 👑 🏆 ⏱️ 😬 🫡 🤦 😏 🥲 😤 🤞 😜 🥶'.split(' ');
 let endPlayed = false, lastLow = 0, lastReact = 0;
-const REACT = {happy:'😄', angry:'😡', cry:'😭', love:'😍'};
+const REACT = {happy:'😄', angry:'😡', cry:'😭', love:'😍', facepalm:'🤦🏻‍♀️', heart:'❤️', kiss:'😘', dance:'💃🏻'};
 
 /* piece images (standard SVG set) with unicode fallback */
 function bishopSrc(c){
@@ -214,6 +218,10 @@ function sound(name){
     case 'happy':   [660,880,1100,1320].forEach((f,i) => tone(f, .14, 'triangle', .22, i*.07)); break;
     case 'angry':   tone(115, .4, 'sawtooth', .25, 0, 70); tone(98, .4, 'sawtooth', .2, .05, 60); noise(.25, .3, 0, 500); break;
     case 'cry':     tone(720, .5, 'sine', .2, 0, 360); tone(660, .5, 'sine', .18, .28, 300); tone(600, .55, 'sine', .16, .56, 240); break;
+    case 'facepalm': tone(330, .18, 'triangle', .3, 0, 250); tone(250, .18, 'triangle', .3, .2, 190); tone(190, .4, 'triangle', .3, .4, 110); noise(.08, .5, .02, 900); break;
+    case 'heart':   tone(120, .13, 'sine', .55, 0, 60); tone(120, .13, 'sine', .55, .17, 60); tone(120, .13, 'sine', .55, .5, 60); tone(120, .13, 'sine', .55, .67, 60); break;
+    case 'kiss':    tone(900, .07, 'sine', .2, 0, 1500); noise(.05, .25, .02, 3000); tone(1600, .12, 'sine', .15, .1, 2200); break;
+    case 'dance':   [523,659,784,659,880,784,988,1047].forEach((f,i) => tone(f, .11, 'triangle', .2, i*.1)); break;
     case 'love':    tone(120, .13, 'sine', .55, 0, 60); tone(120, .13, 'sine', .55, .19, 60); tone(1320, .35, 'sine', .13, .36); tone(1760, .4, 'sine', .11, .5); break;
   }
 }

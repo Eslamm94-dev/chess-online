@@ -57,7 +57,20 @@
   .small{font-size:13px;color:#9a9188;margin-top:10px}
   #emojis{display:none;flex-wrap:wrap;gap:2px;margin-top:8px;max-height:112px;overflow:auto;background:#1a1816;border-radius:10px;padding:6px}
   #emojis span{font-size:24px;padding:3px 4px;cursor:pointer}
-  #emojibtn{padding:10px 12px;font-size:18px}
+  #emojibtn,#micbtn,#miccancel{padding:10px 12px;font-size:18px;white-space:nowrap}
+  #chatin{min-width:0;flex:1}
+  #micbtn.rec{background:#e5484d;color:#fff;animation:recpulse 1s infinite}
+  #miccancel{display:none}
+  #typing{height:18px;margin-top:4px;font-size:12px;color:#b8afa4;text-align:left;visibility:hidden}
+  #typing.on{visibility:visible}
+  #typing .dots i{font-style:normal;animation:tdot 1.2s infinite}
+  #typing .dots i:nth-child(2){animation-delay:.2s}
+  #typing .dots i:nth-child(3){animation-delay:.4s}
+  @keyframes tdot{0%,60%,100%{opacity:.2}30%{opacity:1}}
+  @keyframes recpulse{50%{opacity:.65}}
+  #msgs .voice{display:flex;flex-direction:column;gap:2px}
+  #msgs .voice audio{width:210px;max-width:100%;height:34px}
+  #msgs .voice small{font-size:11px;opacity:.7}
   .react{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px;width:100%;max-width:340px}
   .react button{font-size:28px;line-height:1;padding:8px 0;border-radius:14px}
   #bigreact{position:fixed;left:50%;top:40%;transform:translate(-50%,-50%) scale(0);font-size:min(34vw,150px);line-height:1;pointer-events:none;z-index:20;opacity:0;filter:drop-shadow(0 6px 16px #0008)}
@@ -137,8 +150,9 @@
   </div>
   <div id="chat">
     <div id="msgs"></div>
+    <div id="typing">Friend is typing<span class="dots"><i>.</i><i>.</i><i>.</i></span></div>
     <div id="emojis"></div>
-    <div class="row" style="flex-wrap:nowrap"><button class="sec" id="emojibtn">😊</button><input id="chatin" placeholder="Message…" maxlength="300" autocomplete="off"><button id="chatsend">Send</button></div>
+    <div class="row" style="flex-wrap:nowrap"><button class="sec" id="emojibtn">😊</button><input id="chatin" placeholder="Message…" maxlength="300" autocomplete="off"><button class="sec" id="miccancel" aria-label="Cancel recording">✖</button><button class="sec" id="micbtn" aria-label="Voice note">🎤</button><button id="chatsend">Send</button></div>
   </div>
 </div>
 
@@ -409,6 +423,13 @@ function onData(m){
     over = true; setStatus('Your friend resigned — you win! 🎉'); save();
   } else if (m.t === 'timeout') {
     if (!over) { over = true; setStatus('Friend ran out of time — you win! 🎉'); save(); }
+  } else if (m.t === 'voice') {
+    try {
+      if (typeof m.mime === 'string' && m.mime.startsWith('audio/') && m.data && (m.data.byteLength || m.data.length) < 1500000)
+        addVoice(new Blob([m.data], {type:m.mime}), false, Math.min(+m.dur || 0, 120));
+    } catch(e){}
+  } else if (m.t === 'typing') {
+    showTyping(m.on !== false);
   } else if (m.t === 'react') {
     if (REACT[m.k]) showReact(m.k, false);
   } else if (m.t === 'chat') {
@@ -565,13 +586,13 @@ function askPromo(cb){
 function addMsg(text, mine){
   const d = document.createElement('div'); d.className = mine ? 'me' : 'fr'; d.textContent = text;
   $('msgs').appendChild(d); $('msgs').scrollTop = 1e6;
-  if (!mine) sound('msg');
+  if (!mine) { sound('msg'); showTyping(false); }
   if (!mine && $('chat').style.display !== 'block') { unread++; $('badge').textContent = unread; $('badge').style.display = 'inline'; }
 }
 function sendChat(){
   const v = $('chatin').value.trim(); if (!v) return;
   if (!conn || !conn.open) return toast('Not connected');
-  send({t:'chat', text:v}); addMsg(v, true); $('chatin').value = '';
+  send({t:'chat', text:v}); addMsg(v, true); $('chatin').value = ''; typingSentAt = 0;
 }
 $('chatbtn').onclick = () => {
   const c = $('chat'); const open = c.style.display !== 'block';
@@ -592,6 +613,71 @@ $('soundbtn').onclick = () => {
   if (!muted) sound('move');
 };
 $('chatin').addEventListener('keydown', e => { if (e.key === 'Enter') sendChat(); });
+
+/* ---------- "typing…" indicator ---------- */
+let typingSentAt = 0, typingHide = null;
+function showTyping(on){
+  $('typing').classList.toggle('on', on);
+  clearTimeout(typingHide);
+  if (on) typingHide = setTimeout(() => $('typing').classList.remove('on'), 3500);   // auto-hide if friend stops
+}
+$('chatin').addEventListener('input', () => {
+  const now = Date.now();
+  if ($('chatin').value && now - typingSentAt > 2000) { typingSentAt = now; send({t:'typing', on:true}); }
+  if (!$('chatin').value) { typingSentAt = 0; send({t:'typing', on:false}); }
+});
+
+/* ---------- voice notes (sent peer-to-peer, not stored anywhere) ---------- */
+const MAX_VOICE = 45;                              // seconds
+let rec = null, recChunks = [], recStart = 0, recTimer = null, recCancel = false, recStream = null;
+function pickMime(){
+  if (!window.MediaRecorder) return null;
+  for (const m of ['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus'])
+    if (MediaRecorder.isTypeSupported(m)) return m;
+  return '';
+}
+function fmtSec(s){ return Math.floor(s/60) + ':' + String(s%60).padStart(2,'0'); }
+function resetMic(){ const b = $('micbtn'); b.classList.remove('rec'); b.textContent = '🎤'; $('miccancel').style.display = 'none'; rec = null; }
+async function startRec(){
+  if (!conn || !conn.open) return toast('Not connected');
+  if (!navigator.mediaDevices || !window.MediaRecorder) return toast('Voice notes are not supported in this browser');
+  try { recStream = await navigator.mediaDevices.getUserMedia({audio:true}); }
+  catch(e){ return toast('Allow the microphone to send voice notes'); }
+  const mime = pickMime();
+  try { rec = new MediaRecorder(recStream, mime ? {mimeType:mime} : undefined); }
+  catch(e){ recStream.getTracks().forEach(t => t.stop()); return toast('Could not start recording'); }
+  recChunks = []; recCancel = false;
+  rec.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+  rec.onstop = async () => {
+    clearInterval(recTimer);
+    recStream.getTracks().forEach(t => t.stop());
+    const type = (rec && rec.mimeType) || mime || 'audio/webm';
+    const dur = Math.round((Date.now() - recStart) / 1000);
+    resetMic();
+    if (recCancel) return;
+    const blob = new Blob(recChunks, {type});
+    if (dur < 1 || blob.size < 500) return toast('Too short');
+    if (blob.size > 1200000) return toast('Voice note too big');
+    if (!conn || !conn.open) return toast('Not connected');
+    send({t:'voice', data: await blob.arrayBuffer(), mime:type, dur});
+    addVoice(blob, true, dur);
+  };
+  rec.start(); recStart = Date.now();
+  $('micbtn').classList.add('rec'); $('miccancel').style.display = 'inline-block';
+  const tick = () => { const s = Math.floor((Date.now() - recStart) / 1000); $('micbtn').textContent = '⏹ ' + fmtSec(s); if (s >= MAX_VOICE) stopRec(false); };
+  tick(); recTimer = setInterval(tick, 250);
+}
+function stopRec(cancel){ if (rec && rec.state !== 'inactive') { recCancel = !!cancel; rec.stop(); } }
+function addVoice(blob, mine, dur){
+  const d = document.createElement('div'); d.className = (mine ? 'me' : 'fr') + ' voice';
+  const a = document.createElement('audio'); a.controls = true; a.preload = 'metadata'; a.src = URL.createObjectURL(blob);
+  const s = document.createElement('small'); s.textContent = '🎤 ' + fmtSec(dur || 0);
+  d.appendChild(a); d.appendChild(s); $('msgs').appendChild(d); $('msgs').scrollTop = 1e6;
+  if (!mine) sound('msg');
+  if (!mine && $('chat').style.display !== 'block') { unread++; $('badge').textContent = unread; $('badge').style.display = 'inline'; }
+}
+$('micbtn').onclick = () => { if (rec) stopRec(false); else startRec(); };
+$('miccancel').onclick = () => stopRec(true);
 
 /* ---------- buttons & startup ---------- */
 $('create').onclick = () => createGame();

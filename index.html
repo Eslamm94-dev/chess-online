@@ -36,9 +36,10 @@
   .pimg{position:absolute;inset:3%;width:94%;height:94%;pointer-events:none;user-select:none;-webkit-user-drag:none}
   .p{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:min(9.2vw,48px);line-height:1;pointer-events:none}
   .p.sm{position:static;display:inline;font-size:20px;margin-right:-4px}
-  .cp{width:22px;height:22px;margin-right:-7px;user-select:none;-webkit-user-drag:none}
+  .cp{width:26px;height:26px;margin-right:-8px;user-select:none;-webkit-user-drag:none}
   .cap{width:100%;display:flex;align-items:center;min-height:28px;padding:0 8px;margin:2px 0;flex-wrap:wrap}
-  .cap .adv{margin-left:14px;font-size:13px;color:#b8afa4}
+  .cap:not(:empty){background:#d9cdb6;border-radius:8px;padding:2px 8px 2px 14px}
+  .cap .adv{margin-left:14px;font-size:13px;font-weight:700;color:#3a342c}
   .p.w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000,0 1px 3px #000}
   .p.b{color:#151210;text-shadow:0 0 1px #fff8}
   .coord{position:absolute;font-size:10px;opacity:.6;pointer-events:none;color:#000}
@@ -85,6 +86,10 @@
 <h1>♞ Chess Online</h1>
 
 <div id="lobby">
+  <div class="card" id="statuscard" style="display:none">
+    <div id="lobbymsg"></div>
+    <div class="row"><button class="sec" id="retrybtn" style="display:none">↻ Retry connecting</button></div>
+  </div>
   <div class="card" id="resumebox" style="display:none">
     <div id="resumetxt"></div>
     <div class="row"><button id="resume">Resume game</button><button class="sec" id="discard">Discard</button></div>
@@ -121,7 +126,6 @@
       <div class="row"><button class="sec" id="share">Share link</button></div>
       <div class="small">Waiting for your friend to join…</div>
     </div>
-    <div class="small" id="lobbymsg"></div>
   </div>
 </div>
 
@@ -258,7 +262,21 @@ let times = {w:0, b:0};        // ms
 let unread = 0;
 
 function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',2800)}
-function lobbyMsg(t){$('lobbymsg').textContent=t}
+let lastAction = null, retryTimer = null, curMsg = '';
+const ICE = {iceServers:[
+  {urls:'stun:stun.l.google.com:19302'}, {urls:'stun:stun1.l.google.com:19302'}, {urls:'stun:global.stun.twilio.com:3478'},
+  {urls:'turn:eu-0.turn.peerjs.com:3478', username:'peerjs', credential:'peerjsp'},
+  {urls:'turn:us-0.turn.peerjs.com:3478', username:'peerjs', credential:'peerjsp'}
+], iceCandidatePoolSize:2};
+function lobbyMsg(t){
+  if (t === curMsg) return; curMsg = t;
+  $('lobbymsg').textContent = t; $('statuscard').style.display = t ? 'block' : 'none';
+  $('retrybtn').style.display = 'none'; clearTimeout(retryTimer);
+  if (t) retryTimer = setTimeout(() => { if (!inGame && lastAction) $('retrybtn').style.display = 'inline-block'; }, 8000);
+}
+function hardReset(){ try { peer && peer.destroy(); } catch(e){} peer = null; conn = null; curMsg = ''; }
+// free the room name for good when the tab is closed/refreshed, so the next try connects instantly
+window.addEventListener('pagehide', () => { try { peer && peer.destroy(); } catch(e){} });
 function randCode(){const c='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';let s='';for(let i=0;i<5;i++)s+=c[Math.floor(Math.random()*c.length)];return s}
 function parseTC(v){ if(!v) return null; const [m,i]=v.split(',').map(Number); return {min:m, inc:i||0}; }
 
@@ -291,7 +309,7 @@ function createGame(resume){
   role = 'host';
   if (resume) code = resume.code; else { code = randCode(); tc = parseTC($('tc').value); }
   lobbyMsg('Connecting…');
-  peer = new Peer(PREFIX + code);
+  peer = new Peer(PREFIX + code, {config:ICE});
   peer.on('open', () => {
     if (!resume) {
       $('roomcode').textContent = code;
@@ -323,7 +341,7 @@ function joinGame(c){
   else { c = c.toUpperCase(); if (c.length !== 5) return lobbyMsg('Enter the 5-letter code.'); }
   role = 'join'; code = c;
   lobbyMsg('Connecting…');
-  peer = new Peer();
+  peer = new Peer(undefined, {config:ICE});
   peer.on('open', connectTo);
   peer.on('disconnected', () => { try { peer.reconnect(); } catch(e){} });
   peer.on('error', e => {
@@ -339,7 +357,7 @@ function connectTo(){
   wire(conn);
   conn.on('open', onOpen);
   const mine = conn;
-  setTimeout(() => { if (conn === mine && !mine.open) { if (isFriend()) return friendRetry(); if (inGame) connectTo(); else lobbyMsg("Couldn't reach that game. Check the code."); } }, 10000);
+  setTimeout(() => { if (conn === mine && !mine.open) { if (isFriend()) return friendRetry(); if (inGame) connectTo(); else lobbyMsg("Couldn't reach that game. Check the code."); } }, 8000);
 }
 function wire(c){
   c.on('data', onData);
@@ -379,7 +397,7 @@ function cleanWord(w){ return (w||'').toLowerCase().replace(/[^a-z0-9_-]/g,'').s
 function friendRetry(){                      // the other side wasn't really there: try to become the host instead
   try { peer.destroy(); } catch(_){}
   conn = null;
-  setTimeout(() => { if (!(conn && conn.open)) createGame({code}); }, 2500);
+  setTimeout(() => { if (!(conn && conn.open)) createGame({code}); }, 1200);
 }
 function friendStart(word){
   word = cleanWord(word);
@@ -388,6 +406,7 @@ function friendStart(word){
   $('fname').value = word;
   code = 'f-' + word; tc = parseTC($('tc').value);
   history.replaceState(null,'','#f-' + word);
+  lastAction = () => friendStart(word);
   lobbyMsg('Looking for your friend…');
   createGame({code});
 }
@@ -741,7 +760,8 @@ $('micbtn').onclick = () => { if (rec) stopRec(false); else startRec(); };
 $('miccancel').onclick = () => stopRec(true);
 
 /* ---------- buttons & startup ---------- */
-$('create').onclick = () => createGame();
+$('create').onclick = () => { lastAction = () => createGame(); createGame(); };
+$('retrybtn').onclick = () => { const a = lastAction; hardReset(); lobbyMsg('Retrying…'); if (a) setTimeout(a, 300); };
 $('friendgo').onclick = () => friendStart($('fname').value);
 $('friendshare').onclick = () => {
   const u = friendLink(); if (!u) return;
@@ -749,7 +769,7 @@ $('friendshare').onclick = () => {
   else navigator.clipboard.writeText(u).then(() => toast('Link copied'));
 };
 try { $('fname').value = localStorage.getItem('chessFriend') || ''; } catch(e){}
-$('join').onclick = () => joinGame($('code').value);
+$('join').onclick = () => { const v = $('code').value; lastAction = () => joinGame(v); joinGame(v); };
 $('resign').onclick = () => { if(over) return; if(confirm('Resign this game?')){ over=true; send({t:'resign'}); setStatus('You resigned'); save(); } };
 $('rematch').onclick = () => { send({t:'rematch'}); toast('Asked your friend…'); };
 
